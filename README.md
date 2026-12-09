@@ -2,9 +2,15 @@
 
 WAVNormalizer 會把多首歌調到接近的音量，並將結果另存成新檔。
 
-## 在 Windows 使用
+## 使用方式
 
-1. 把一個或多個音檔或資料夾拖到 `WAVNormalizer.exe` 圖示上。也可以先雙擊程式，再把檔案拖進開啟的視窗並按 Enter。直接按 Enter 會使用程式所在的資料夾。資料夾只會掃描第一層。一起拖入的檔案若格式不支援，程式會顯示檔名並略過。
+1. 從 GitHub Releases 下載對應的版本，選擇要處理的音檔或資料夾。
+
+   - **Windows**：把一個或多個音檔或資料夾拖到 `WAVNormalizer.exe` 圖示上。也可以先雙擊程式，再把檔案拖進開啟的視窗並按 Enter。
+   - **macOS（Apple Silicon）**：下載並解壓縮 `WAVNormalizer-macos-arm64.tar.gz`。程式沒有開發者簽章，第一次開啟時若被 Gatekeeper 擋下，可按右鍵選「打開」。若仍被擋下，可到「系統設定」的「隱私權與安全性」選「強制打開」，或在解壓縮後的資料夾執行 `xattr -d com.apple.quarantine WAVNormalizer`。雙擊 `WAVNormalizer` 會開啟終端機，把檔案拖進去再按 Enter 即可，也可以直接執行 `./WAVNormalizer "我的歌.wav"`。
+   - **Linux（x64）**：下載並解壓縮 `WAVNormalizer-linux-x64.tar.gz`，在解壓縮後的資料夾開啟終端機，執行 `./WAVNormalizer 檔案或資料夾`。
+
+   提示輸入路徑時，直接按 Enter 會使用程式所在的資料夾。資料夾只會掃描第一層。遇到不支援的格式，程式會顯示檔名並略過。
 2. 選擇是否把單聲道或接近單聲道的歌曲轉成立體聲。直接按 Enter 會轉換，選 `2` 會保留原有聲道。原本有立體聲效果的歌曲會保留原本的聲道配置。
 3. 選擇儲存格式。`1` 沿用原副檔名，也是直接按 Enter 的預設值。`2` 是 WAV，`3` 是無損 M4A，`4` 是 FLAC。
 4. 如果程式發現某首歌的聲音可能不清楚，會問你是否繼續。直接按 Enter 會繼續，選 `2` 會略過該首歌。
@@ -40,9 +46,9 @@ python -m pytest -q
 
 `WAVnormalizer.py` 包含互動流程和音訊處理，測試位於 `tests/test_wavnormalizer.py`。程式用 FFmpeg 的 `ebur128` 量測輸入和每次編碼後的輸出。輸出以 `-14 LUFS` 為目標，容許 `±0.3 LU`，並將真峰值控制在 `-1 dBTP`（容許超出 `0.1 dB`）。最多編碼六次。
 
-在 Windows 執行 `python build_exe.py`，可用 PyInstaller 建立含主控台視窗的 `dist/WAVNormalizer.exe`。打包腳本會附上 FFmpeg 和 `icon.ico`。
+在要打包的平台執行 `python build_exe.py`。PyInstaller 在 Windows 會產生 `dist/WAVNormalizer.exe` 並使用 `icon.ico`，在 macOS 和 Linux 則會產生 `dist/WAVNormalizer`。三個版本都內含 FFmpeg。
 
-推送到 `main` 時，GitHub Actions 會執行測試、打包並試跑 Windows 執行檔。全部通過後才會遞增版號的最後一位，並在 GitHub Releases 發布 `WAVNormalizer.exe`。重跑同一提交會沿用原版號。
+推送到 `main` 時，GitHub Actions 會在 Windows、macOS 和 Linux 各自執行測試、打包，並用產生的執行檔處理一個 WAV 檔。三個平台都通過後，才會遞增版號的最後一位，並在同一個 GitHub Release 發布 Windows 執行檔和 macOS、Linux 壓縮檔。重跑同一提交會沿用原版號。
 
 ## 授權
 

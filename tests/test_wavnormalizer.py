@@ -442,10 +442,18 @@ def test_interactive_drag_retry_menu_and_quality_skip(tmp_path: Path, monkeypatc
     assert "完成 1 首，略過 1 首，失敗 0 首" in log
 
 
-def test_windows_dragged_paths_preserve_backslashes() -> None:
+def test_windows_dragged_paths_preserve_backslashes(monkeypatch) -> None:
+    monkeypatch.setattr(enhancer, "os", SimpleNamespace(name="nt"))
     assert enhancer._parse_dragged_paths(
         r'"C:\音樂 資料\第一首.wav" D:\歌曲\第二首.opus "\\server\音 樂\\"'
     ) == [r"C:\音樂 資料\第一首.wav", r"D:\歌曲\第二首.opus", "\\\\server\\音 樂\\\\"]
+
+
+def test_posix_dragged_paths_accept_escaped_spaces_and_quotes(monkeypatch) -> None:
+    monkeypatch.setattr(enhancer, "os", SimpleNamespace(name="posix"))
+    assert enhancer._parse_dragged_paths(
+        r'''/Users/a/My\ Song.wav '/home/a/第一 首.wav' "/home/a/第二 首.wav"'''
+    ) == ["/Users/a/My Song.wav", "/home/a/第一 首.wav", "/home/a/第二 首.wav"]
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError("找不到 FFmpeg"), KeyError("unexpected")])

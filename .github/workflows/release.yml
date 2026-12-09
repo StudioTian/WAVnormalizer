@@ -1,4 +1,4 @@
-name: Build and release Windows exe
+name: Build and release WAVNormalizer
 
 'on':
   push:
@@ -14,7 +14,19 @@ concurrency:
 
 jobs:
   build:
-    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: windows-exe
+            asset: WAVNormalizer.exe
+          - os: macos-latest
+            artifact: macos-arm64
+            asset: WAVNormalizer-macos-arm64.tar.gz
+          - os: ubuntu-latest
+            artifact: linux-x64
+            asset: WAVNormalizer-linux-x64.tar.gz
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,24 +39,28 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt pytest
       - name: Run tests
-        run: python -m pytest -q
+        shell: bash
+        run: |
+          ffmpeg=$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe(), end="")')
+          FFMPEG_BINARY="$ffmpeg" python -m pytest -q
       - name: Build executable
         env:
           PYTHONUTF8: '1'
         run: python build_exe.py
       - name: Smoke-test executable
         timeout-minutes: 5
-        shell: pwsh
+        shell: bash
         run: |
-          @'
+          python -X utf8 - <<'PY'
           import math
+          import os
           from pathlib import Path
           import struct
           import subprocess
           import tempfile
           import wave
 
-          executable = Path('dist/WAVNormalizer.exe').resolve(strict=True)
+          executable = Path('dist', 'WAVNormalizer.exe' if os.name == 'nt' else 'WAVNormalizer').resolve(strict=True)
           with tempfile.TemporaryDirectory(prefix='音訊 測試 ') as directory:
               source = Path(directory) / '試聽.wav'
               rate = 48000
@@ -54,15 +70,21 @@ jobs:
                   audio.writeframes(struct.pack(f'<{rate}h', *samples))
 
               subprocess.run([str(executable), str(source)], stdin=subprocess.DEVNULL,
-                             timeout=120, check=True)
+                             env={**os.environ, 'PATH': '', 'FFMPEG_BINARY': ''}, timeout=120, check=True)
               output = source.with_name(f'{source.stem}_enhanced.wav')
               if not output.is_file() or not output.stat().st_size:
                   raise SystemExit(f'Missing or empty smoke-test output: {output}')
-          '@ | python -X utf8 -
+          PY
+      - name: Archive executable
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: COPYFILE_DISABLE=1 tar -czf "dist/$ASSET" -C dist WAVNormalizer
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-exe
-          path: dist/WAVNormalizer.exe
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.asset }}
           if-no-files-found: error
           retention-days: 7
           overwrite: true
@@ -78,9 +100,9 @@ jobs:
           ref: ${{ github.sha }}
       - uses: actions/download-artifact@v8
         with:
-          name: windows-exe
           path: release
-      - name: Publish executable
+          merge-multiple: true
+      - name: Publish executables
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -102,12 +124,14 @@ jobs:
             fi
           done <<< "$versions"
 
-          asset=release/WAVNormalizer.exe
-          test -s "$asset"
+          assets=(release/WAVNormalizer.exe release/WAVNormalizer-macos-arm64.tar.gz release/WAVNormalizer-linux-x64.tar.gz)
+          for asset in "${assets[@]}"; do
+            test -s "$asset"
+          done
           if [[ -n "$tag" ]]; then
             releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
             if grep -Fxq -- "$tag" <<< "$releases"; then
-              gh release upload "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --clobber
+              gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
               exit 0
             fi
           else
@@ -115,5 +139,5 @@ jobs:
             tag="v${major:-0}.${minor:-0}.$((10#${patch:-0} + 1))"
           fi
 
-          gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" \
+          gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "WAVnormalize_$tag" --generate-notes --latest

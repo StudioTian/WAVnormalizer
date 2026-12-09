@@ -52,18 +52,22 @@ def _find_ffmpeg_binary() -> Path:
 def main() -> int:
     if not ENTRY_POINT.is_file():
         raise FileNotFoundError(f"找不到程式入口點：{ENTRY_POINT}")
-    if not ICON.is_file():
-        raise FileNotFoundError(f"找不到圖示檔案：{ICON}")
+    windows = sys.platform == "win32"
+    icon_args = []
+    if windows:
+        if not ICON.is_file():
+            raise FileNotFoundError(f"找不到圖示檔案：{ICON}")
+        icon_args = ["--icon", str(ICON)]
+        print(f"使用圖示：{ICON.name}")
 
     ffmpeg_binary = _find_ffmpeg_binary()
     print(f"打包來源：{ENTRY_POINT.name}")
-    print(f"使用圖示：{ICON.name}")
     print(f"包含 FFmpeg：{ffmpeg_binary}")
 
     _clean_path(ROOT / "build")
     _clean_path(ROOT / f"{APP_NAME}.spec")
 
-    separator = ";" if sys.platform == "win32" else ":"
+    separator = ";" if windows else ":"
     PyInstaller.__main__.run(
         [
             str(ENTRY_POINT),
@@ -72,8 +76,7 @@ def main() -> int:
             "--onefile",
             "--console",
             "--noconfirm",
-            "--icon",
-            str(ICON),
+            *icon_args,
             "--add-binary",
             f"{ffmpeg_binary}{separator}.",
             "--collect-all",
@@ -87,7 +90,7 @@ def main() -> int:
         ]
     )
 
-    executable = ROOT / "dist" / f"{APP_NAME}.exe"
+    executable = ROOT / "dist" / (f"{APP_NAME}.exe" if windows else APP_NAME)
     if not executable.is_file():
         raise RuntimeError(f"PyInstaller 未產生執行檔：{executable}")
 

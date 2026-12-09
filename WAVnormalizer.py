@@ -755,8 +755,9 @@ def discover_audio_files(paths: Iterable[str]) -> List[Path]:
 def _parse_dragged_paths(text: str) -> List[str]:
     paths = shlex.shlex(text, posix=True)
     paths.whitespace_split = True
-    paths.quotes = '"'
-    paths.escape = ""
+    if os.name == "nt":
+        paths.quotes = '"'
+        paths.escape = ""
     paths.commenters = ""
     return list(paths)
 
