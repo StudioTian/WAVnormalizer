@@ -26,6 +26,90 @@ def band_energy(samples: np.ndarray, low: float, high: float) -> float:
     return float(np.sum(np.abs(spectrum[selected]) ** 2))
 
 
+def scipy_stft(samples, sample_rate, n_fft, hop_length):
+    return signal.stft(
+        samples, fs=sample_rate, window="hann", nperseg=n_fft, noverlap=n_fft - hop_length,
+        nfft=n_fft, boundary="zeros", padded=True,
+    )[2].astype(np.complex128)
+
+
+@pytest.mark.parametrize(("length", "n_fft", "hop"), [
+    (2048, 2048, 512), (8192, 2048, 512), (8317, 2048, 512), (4178, 511, 127),
+])
+def test_stft_matches_scipy(length, n_fft, hop):
+    samples = np.random.default_rng(5).normal(size=length)
+    np.testing.assert_allclose(
+        enhancer._stft(samples, SAMPLE_RATE, n_fft, hop),
+        scipy_stft(samples, SAMPLE_RATE, n_fft, hop), rtol=0, atol=1e-14,
+    )
+
+
+def test_stft_matches_scipy_for_short_float32_input():
+    samples = np.random.default_rng(6).normal(size=1900).astype(np.float32)
+    with pytest.warns(UserWarning, match="nperseg"):
+        expected = scipy_stft(samples, SAMPLE_RATE, 2048, 512)
+    np.testing.assert_allclose(enhancer._stft(samples, SAMPLE_RATE, 2048, 512), expected,
+                               rtol=0, atol=1e-8)
+
+
+def scipy_allpass(samples, sample_rate, centers, radii):
+    for center, radius in zip(centers, radii):
+        denominator = [1.0, -2 * radius * np.cos(2 * np.pi * center / sample_rate), radius**2]
+        samples = signal.lfilter(denominator[::-1], denominator, samples)
+    return samples
+
+
+@pytest.mark.parametrize(("sample_rate", "cutoff"), [(44_100, 150), (48_000, 5)])
+def test_biquad_filters_match_scipy(sample_rate, cutoff):
+    samples = np.random.default_rng(73).normal(size=sample_rate * 3 + 1)
+    sos = signal.butter(4, cutoff, btype="highpass", fs=sample_rate, output="sos")
+    np.testing.assert_allclose(
+        enhancer._highpass(samples, sample_rate, cutoff), signal.sosfilt(sos, samples),
+        atol=1e-7, rtol=0,
+    )
+    centers, radii = [310, 690, 1450, 3050, 6200], [0.82, 0.76, 0.70, 0.64, 0.58]
+    np.testing.assert_allclose(
+        enhancer._allpass_cascade(samples, sample_rate, centers, radii),
+        scipy_allpass(samples, sample_rate, centers, radii), atol=1e-7, rtol=0,
+    )
+
+
+@pytest.mark.parametrize(("sample_rate", "amplitude", "seed"), [(44_100, 0.1, 42), (48_000, 0.8, 7)])
+def test_widen_mono_matches_scipy(sample_rate, amplitude, seed):
+    mono = np.random.default_rng(47).normal(0, amplitude, size=sample_rate * 3)
+    width, cutoff = 0.35, 150.0
+    actual = enhancer.widen_mono(mono, sample_rate, width, cutoff, seed)
+
+    sos = signal.butter(4, cutoff, btype="highpass", fs=sample_rate, output="sos")
+    high = signal.sosfilt(sos, mono)
+    centers = np.array([310., 690., 1450., 3050., 6200.])
+    rng = np.random.default_rng(seed)
+    a = np.clip(centers * rng.uniform(.90, 1.10, centers.size), cutoff * 1.15, sample_rate * .45)
+    b = np.clip(centers * rng.uniform(.78, 1.22, centers.size), cutoff * 1.15, sample_rate * .45)
+    left = scipy_allpass(high, sample_rate, a, rng.uniform(.58, .82, centers.size))
+    right = scipy_allpass(high, sample_rate, b, rng.uniform(.58, .82, centers.size))
+    side = 0.5 * (left - right)
+    side *= width * np.sqrt(np.mean(high**2)) / np.sqrt(np.mean(side**2))
+    expected = np.stack((mono + side, mono - side)).astype(np.float32)
+    peak = float(np.max(np.abs(expected)))
+    if peak > 0.98:
+        expected *= 0.98 / peak
+    np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=0)
+
+
+def test_quality_report_matches_scipy(monkeypatch):
+    noise = np.random.default_rng(61).normal(size=(2, SAMPLE_RATE * 3 + 23))
+    audio = signal.sosfilt(signal.butter(2, 2500, fs=SAMPLE_RATE, output="sos"), noise)
+    actual = enhancer.analyze_quality(audio, SAMPLE_RATE)
+    monkeypatch.setattr(enhancer, "_stft", scipy_stft)
+    expected = enhancer.analyze_quality(audio, SAMPLE_RATE)
+    assert actual.reasons == expected.reasons
+    assert actual.metrics.keys() == expected.metrics.keys()
+    np.testing.assert_allclose(actual.artifact_score, expected.artifact_score, rtol=0, atol=1e-10)
+    for name in expected.metrics:
+        np.testing.assert_allclose(actual.metrics[name], expected.metrics[name], rtol=0, atol=1e-10)
+
+
 def test_identical_stereo_is_effectively_mono() -> None:
     mono = sine(440.0)
     assert enhancer.is_effectively_mono(mono)

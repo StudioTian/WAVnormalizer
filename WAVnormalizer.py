@@ -16,7 +16,6 @@ import numpy as np
 import soundfile as sf
 from pedalboard import Compressor, Pedalboard
 from pedalboard.io import AudioFile
-from scipy import signal
 
 
 SUPPORTED_EXTENSIONS = {
@@ -159,17 +158,26 @@ def _analysis_excerpt(mono: np.ndarray, sample_rate: int, seconds: float = 45.0)
 
 
 def _stft(samples: np.ndarray, sample_rate: int, n_fft: int, hop_length: int) -> np.ndarray:
-    _, _, matrix = signal.stft(
-        samples,
-        fs=sample_rate,
-        window="hann",
-        nperseg=n_fft,
-        noverlap=n_fft - hop_length,
-        nfft=n_fft,
-        boundary="zeros",
-        padded=True,
+    if samples.size == 0:
+        return np.empty(0, dtype=np.complex128)
+    if n_fft < 1:
+        raise ValueError("nperseg must be a positive integer")
+    window_size = min(n_fft, samples.size)
+    step = window_size - (n_fft - hop_length)
+    if step <= 0:
+        raise ValueError("noverlap must be less than nperseg.")
+    boundary = window_size // 2
+    extra = (-(samples.size + 2 * boundary - window_size) % step) % window_size
+    padded = np.pad(samples.astype(np.float64, copy=False), (boundary, boundary + extra))
+    frames = np.lib.stride_tricks.sliding_window_view(padded, window_size)[::step]
+    window = np.ones(1) if window_size == 1 else (
+        0.5 + 0.5 * np.cos(np.linspace(-np.pi, np.pi, window_size + 1)[:-1])
     )
-    return np.asarray(matrix, dtype=np.complex128)
+    window = window.astype(np.result_type(samples.dtype, np.float32), copy=False)
+    spectrum_dtype = np.result_type(samples.dtype, np.complex64)
+    scale = np.sqrt(1.0 / window.sum(dtype=spectrum_dtype)**2)
+    spectrum = np.fft.rfft(frames * window, n=n_fft) * scale
+    return spectrum.astype(spectrum_dtype, copy=False).T.astype(np.complex128, copy=False)
 
 
 def analyze_quality(audio: np.ndarray, sample_rate: int) -> QualityReport:
@@ -332,6 +340,50 @@ def analyze_quality(audio: np.ndarray, sample_rate: int) -> QualityReport:
     )
 
 
+def _biquad(samples: np.ndarray, b: Sequence[float], a1: float, a2: float) -> np.ndarray:
+    """Filter from zero state, carrying the two delay values between FFT blocks."""
+    if samples.size < 2:
+        return b[0] * samples
+    block_size = min(samples.size, 8192)
+    fft_size = 2 * block_size
+
+    # The two delay states ring out as copies of the same response one sample apart.
+    decay = np.empty(block_size + 1)
+    decay[:2] = 0.0, 1.0
+    for i in range(2, decay.size):
+        decay[i] = -a1 * decay[i - 1] - a2 * decay[i - 2]
+    b0, b1, b2 = b
+    impulse = np.empty(block_size)
+    impulse[0] = b0
+    impulse[1:] = (b1 - a1 * b0) * decay[1:-1] + (b2 - a2 * b0) * decay[:-2]
+    spectrum = np.fft.rfft(impulse, n=fft_size)
+
+    output = np.empty(samples.size)
+    for start in range(0, samples.size, block_size):
+        block = samples[start:start + block_size]
+        filtered = np.fft.irfft(np.fft.rfft(block, n=fft_size) * spectrum, n=fft_size)[:block.size]
+        if start:
+            k = start - 1
+            delay1 = b1 * samples[k] - a1 * output[k] + b2 * samples[k - 1] - a2 * output[k - 1]
+            delay2 = b2 * samples[k] - a2 * output[k]
+            filtered += delay1 * decay[1:block.size + 1] + delay2 * decay[:block.size]
+        output[start:start + block.size] = filtered
+    return output
+
+
+def _highpass(samples: np.ndarray, sample_rate: int, cutoff: float) -> np.ndarray:
+    warped = math.tan(math.pi * cutoff / sample_rate)
+    output = samples
+    # Bilinear transform of the two conjugate pole pairs of a fourth-order Butterworth.
+    for angle in (math.pi / 8, 3 * math.pi / 8):
+        damping = 2 * math.cos(angle) * warped
+        gain = 1 / (1 + damping + warped**2)
+        a1 = 2 * (warped**2 - 1) * gain
+        a2 = (1 - damping + warped**2) * gain
+        output = _biquad(output, (gain, -2 * gain, gain), a1, a2)
+    return output
+
+
 def _allpass_cascade(
     samples: np.ndarray,
     sample_rate: int,
@@ -341,10 +393,9 @@ def _allpass_cascade(
     output = np.asarray(samples, dtype=np.float64)
     for center_frequency, radius in zip(center_frequencies, radii):
         omega = 2.0 * math.pi * center_frequency / sample_rate
-        coefficient = -2.0 * radius * math.cos(omega)
-        denominator = np.array([1.0, coefficient, radius * radius])
-        numerator = denominator[::-1]
-        output = signal.lfilter(numerator, denominator, output)
+        a1 = -2.0 * radius * math.cos(omega)
+        a2 = radius * radius
+        output = _biquad(output, (a2, a1, 1.0), a1, a2)
     return output
 
 
@@ -364,10 +415,7 @@ def widen_mono(
     if not 0.0 < mono_bass_hz < nyquist * 0.8:
         raise ValueError("mono_bass_hz 必須低於 Nyquist 頻率。")
 
-    highpass = signal.butter(
-        4, mono_bass_hz, btype="highpass", fs=sample_rate, output="sos"
-    )
-    high_band = signal.sosfilt(highpass, mono)
+    high_band = _highpass(mono, sample_rate, mono_bass_hz)
 
     base_centers = np.array([310.0, 690.0, 1450.0, 3050.0, 6200.0])
     base_centers = base_centers[base_centers < nyquist * 0.86]

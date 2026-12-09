@@ -38,8 +38,7 @@ WAVNormalizer 會把多首歌調到接近的音量，並將結果另存成新檔
 ## 開發與打包
 
 ```bash
-python -m pip install -r requirements.txt
-python -m pip install pytest
+python -m pip install -r requirements-dev.txt
 python WAVnormalizer.py
 python -m pytest -q
 ```
