@@ -89,9 +89,22 @@ def test_quality_analysis_flags_severe_fragmented_high_band() -> None:
     assert any("高頻" in reason for reason in report.reasons)
 
 
-def test_compressor_symbols_are_removed() -> None:
-    for name in ("apply_opto_compression", "Compressor", "Pedalboard", "GAIN_ONLY_EXTENSIONS"):
-        assert not hasattr(enhancer, name)
+def test_opto_compression_preserves_shape_and_finite_values() -> None:
+    audio = np.stack((sine(440.0, amplitude=0.8), sine(660.0, amplitude=0.8)))
+    compressed = enhancer.apply_opto_compression(audio, SAMPLE_RATE)
+    assert compressed.shape == audio.shape
+    assert np.all(np.isfinite(compressed))
+
+
+def test_opto_compression_reduces_crest_factor() -> None:
+    audio = sine(440.0)
+    burst = np.hanning(SAMPLE_RATE // 10)
+    audio[SAMPLE_RATE : SAMPLE_RATE + burst.size] *= 1 + 6 * burst
+    compressed = enhancer.apply_opto_compression(audio, SAMPLE_RATE)
+
+    input_crest = np.max(np.abs(audio)) / enhancer._rms(audio)
+    output_crest = np.max(np.abs(compressed)) / enhancer._rms(compressed)
+    assert output_crest < 0.8 * input_crest
 
 
 def test_audio_file_round_trip(tmp_path: Path) -> None:
@@ -246,7 +259,7 @@ def test_wide_dynamics_matches_independent_ebur128_scan(tmp_path: Path) -> None:
     assert float(readings["Peak"].split()[0]) <= -0.9
 
 
-def test_static_gain_preserves_dynamics(tmp_path: Path, monkeypatch) -> None:
+def test_static_gain_preserves_compressed_dynamics(tmp_path: Path, monkeypatch) -> None:
     ffmpeg = enhancer.find_ffmpeg()
     source = tmp_path / "dynamics.M4A"
     samples = np.concatenate((sine(440.0, amplitude=0.04), sine(440.0, amplitude=0.24)))
@@ -262,7 +275,8 @@ def test_static_gain_preserves_dynamics(tmp_path: Path, monkeypatch) -> None:
     result = enhancer.process_file(source, ffmpeg, widen=False)
     assert not result.widened
     assert result.output_path == tmp_path / "dynamics_enhanced.m4a"
-    before, _ = enhancer.load_audio(source, ffmpeg)
+    original, sample_rate = enhancer.load_audio(source, ffmpeg)
+    before = enhancer.apply_opto_compression(original, sample_rate)
     after, _ = enhancer.load_audio(result.output_path, ffmpeg)
     assert before.shape == after.shape == (1, samples.size)
     assert len(filters) == 1
@@ -424,6 +438,7 @@ def test_interactive_drag_retry_menu_and_quality_skip(tmp_path: Path, monkeypatc
     assert f"已略過 {invalid}" in log
     assert "已略過空白路徑" in log
     assert "找到 2 首歌" in log
+    assert log.index("[略過] 這首歌未另存新檔。") < log.index("已平滑音量起伏（壓縮）。")
     assert "完成 1 首，略過 1 首，失敗 0 首" in log
 
 

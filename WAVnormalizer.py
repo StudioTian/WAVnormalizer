@@ -14,6 +14,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 import soundfile as sf
+from pedalboard import Compressor, Pedalboard
 from pedalboard.io import AudioFile
 from scipy import signal
 
@@ -403,6 +404,26 @@ def widen_mono(
     return stereo
 
 
+def apply_opto_compression(
+    audio: np.ndarray,
+    sample_rate: int,
+    threshold_db: float = -18.0,
+    ratio: float = 3.5,
+    attack_ms: float = 10.0,
+    release_ms: float = 650.0,
+) -> np.ndarray:
+    audio = _as_channel_first(audio)
+    compressor = Compressor(
+        threshold_db=threshold_db,
+        ratio=ratio,
+        attack_ms=attack_ms,
+        release_ms=release_ms,
+    )
+    board = Pedalboard([compressor])
+    result = board(audio, sample_rate, reset=True)
+    return _as_channel_first(result)
+
+
 def _resolve_executable(candidate: str) -> Optional[Path]:
     candidate_path = Path(candidate).expanduser()
     if candidate_path.is_file():
@@ -647,6 +668,7 @@ def process_file(
     if widened:
         mono = np.mean(audio, axis=0, dtype=np.float64)
         audio = widen_mono(mono, sample_rate)
+    audio = apply_opto_compression(audio, sample_rate)
 
     temporary_input: Optional[Path] = None
     temporary_output: Optional[Path] = None
@@ -666,6 +688,7 @@ def process_file(
             print("  已將單聲道轉成立體聲。")
         elif not widen:
             print("  保留原有聲道。")
+        print("  已平滑音量起伏（壓縮）。")
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
